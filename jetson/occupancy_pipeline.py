@@ -46,6 +46,11 @@ ENTRY_NAME, EXIT_NAME = "Entry", "Exit"
 # A Wi-Fi camera that drops off the network often stalls instead of raising an error. If no
 # frame arrives for this long, exit so start.sh restarts the pipeline and reconnects.
 STALL_SECONDS = 20
+# Safety net for a backlog: when frames come out slower than the camera sends them, the video
+# falls further behind every second. Estimate how far, and past LAG_LIMIT_S exit so start.sh
+# reconnects (a few seconds' freeze, then live again).
+CAMERA_FPS = 20
+LAG_LIMIT_S = 8
 RTSP_LATENCY_MS = 200
 # The Wi-Fi camera sends ~20 frames a second, but in a busy room the Jetson only manages ~14,
 # and the backlog builds up before the decoder (minutes of delay). The decoder hands on only every
@@ -120,6 +125,7 @@ def make_analytics_probe(client, camera_id, last_frame):
 
     def probe(pad, info, _user_data):
         last_frame[0] = time.monotonic()
+        last_frame[1] += 1
         gst_buffer = info.get_buffer()
         if not gst_buffer:
             return Gst.PadProbeReturn.OK
@@ -395,7 +401,8 @@ def main():
     Gst.init(None)
     pipeline, analytics = build_pipeline(args, preview_path)
 
-    last_frame = [None]  # monotonic time of the newest frame; None until the first one
+    # [monotonic time of the newest frame (None until the first one), frames so far]
+    last_frame = [None, 0]
     analytics.get_static_pad("src").add_probe(
         Gst.PadProbeType.BUFFER, make_analytics_probe(client, args.camera_id, last_frame), None)
 
@@ -412,7 +419,29 @@ def main():
             return False
         return True
 
+    expected_fps = CAMERA_FPS / max(1, DECODE_EVERY_NTH) if args.uri else None
+    lag = {"frames": 0, "seconds": 0.0, "warmup": 2}
+
+    def check_lag():
+        frames, lag["frames"] = last_frame[1] - lag["frames"], last_frame[1]
+        if last_frame[0] is None or lag["warmup"] > 0:
+            lag["warmup"] -= last_frame[0] is not None
+            return True
+        # Seconds of camera video not processed in the last 5 s; a backlog only ever grows.
+        # Ignore small dips (under 10%), which are normal jitter and not a backlog.
+        if frames < 0.9 * 5 * expected_fps:
+            lag["seconds"] += 5 - frames / expected_fps
+        if lag["seconds"] >= LAG_LIMIT_S:
+            print(f"Video about {lag['seconds']:.0f} s behind the camera. Reconnecting to catch up.",
+                  file=sys.stderr)
+            stalled.append(True)
+            loop.quit()
+            return False
+        return True
+
     GLib.timeout_add_seconds(5, check_stall)
+    if expected_fps:
+        GLib.timeout_add_seconds(5, check_lag)
     bus = pipeline.get_bus()
     bus.add_signal_watch()
     bus.connect("message", on_bus_message, loop)
