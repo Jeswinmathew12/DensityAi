@@ -47,6 +47,10 @@ ENTRY_NAME, EXIT_NAME = "Entry", "Exit"
 # frame arrives for this long, exit so start.sh restarts the pipeline and reconnects.
 STALL_SECONDS = 20
 RTSP_LATENCY_MS = 200
+# The Wi-Fi camera sends ~20 frames a second, but in a busy room the Jetson only manages ~14,
+# and the backlog builds up before the decoder (minutes of delay). The decoder hands on only every
+# Nth frame, so there is never a backlog. 2 = ~10 frames a second, still enough to count people.
+DECODE_EVERY_NTH = 2
 # Admin preview: every annotated frame (up to 30 a second), so the live view looks like video.
 # The leaky queue below drops preview frames rather than ever slowing down counting.
 PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_FPS = 960, 540, 30
@@ -184,6 +188,14 @@ def make_uri_source(pipeline, uri, conv_in):
     source = make("uridecodebin", "uri-source")
     source.set_property("uri", uri)
     source.connect("source-setup", on_rtsp_source_setup)
+
+    def on_element_added(_bin, _sub_bin, element):
+        factory = element.get_factory()
+        if factory and factory.get_name() == "nvv4l2decoder" and DECODE_EVERY_NTH > 1:
+            element.set_property("drop-frame-interval", DECODE_EVERY_NTH)
+            print(f"Decoder keeps every {DECODE_EVERY_NTH}nd frame")
+
+    source.connect("deep-element-added", on_element_added)
 
     def on_pad_added(_src, pad):
         caps = pad.get_current_caps() or pad.query_caps(None)
