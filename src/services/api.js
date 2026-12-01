@@ -49,13 +49,14 @@ export function openLiveSocket({ onMessage, onStatus }) {
 
 // Admin (camera preview). The password goes in a header on every request; nothing is cached.
 // Errors carry the HTTP status: 401 = wrong password, 404 = admin is off on the backend.
-async function adminFetch(path, password) {
+async function adminFetch(path, password, method = 'GET') {
   const res = await fetch(`${API_URL}${path}`, {
+    method,
     headers: { 'X-Admin-Password': password },
     cache: 'no-store',
   });
   if (!res.ok) {
-    const err = new Error(`GET ${path} failed: ${res.status}`);
+    const err = new Error(`${method} ${path} failed: ${res.status}`);
     err.status = res.status;
     throw err;
   }
@@ -70,4 +71,12 @@ export async function fetchAdminCameras(password) {
 // The camera's newest annotated frame as a JPEG Blob.
 export async function fetchPreviewFrame(cameraId, password) {
   return (await adminFetch(`/api/admin/preview/${encodeURIComponent(cameraId)}`, password)).blob();
+}
+
+// Address of the camera's live MJPEG stream, for an <img>. An <img> can't send the password
+// header, so this first trades the password for a one-time ticket that expires in 30 s.
+export async function fetchStreamUrl(cameraId, password) {
+  const id = encodeURIComponent(cameraId);
+  const { ticket } = await (await adminFetch(`/api/admin/stream-ticket/${id}`, password, 'POST')).json();
+  return `${API_URL}/api/admin/stream/${id}?ticket=${encodeURIComponent(ticket)}`;
 }

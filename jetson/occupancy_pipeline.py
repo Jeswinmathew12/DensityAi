@@ -47,8 +47,9 @@ ENTRY_NAME, EXIT_NAME = "Entry", "Exit"
 # frame arrives for this long, exit so start.sh restarts the pipeline and reconnects.
 STALL_SECONDS = 20
 RTSP_LATENCY_MS = 200
-# Admin preview: small and slow on purpose. It is for checking the camera and the zones.
-PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_FPS = 640, 360, 2
+# Admin preview: every annotated frame (up to 30 a second), so the live view looks like video.
+# The leaky queue below drops preview frames rather than ever slowing down counting.
+PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_FPS = 960, 540, 30
 
 
 class FpsCounter:
@@ -223,7 +224,7 @@ def make_preview_branch(preview_path):
     rate.set_property("drop-only", True)
     rate.set_property("max-rate", PREVIEW_FPS)
     jpeg = make("jpegenc", "preview-jpeg")
-    jpeg.set_property("quality", 75)
+    jpeg.set_property("quality", 80)
     appsink = make("appsink", "preview-sink")
     appsink.set_property("emit-signals", True)
     appsink.set_property("max-buffers", 1)

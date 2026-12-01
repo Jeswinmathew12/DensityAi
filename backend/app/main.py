@@ -8,6 +8,7 @@ import hmac
 import json
 import logging
 import os
+import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -27,6 +29,10 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_PREVIEW_DIR = "/dev/shm/densityai"
 # A preview frame older than this means the pipeline is not running (or has no preview).
 PREVIEW_FRESH_S = 5
+# The live stream (MJPEG) checks for a new frame this often, so it keeps up with the pipeline.
+STREAM_POLL_S = 0.01
+# An <img> can't send the password header, so the page swaps it for a one-time stream ticket.
+STREAM_TICKET_S = 30
 log = logging.getLogger("uvicorn.error")
 
 
@@ -189,6 +195,55 @@ def create_app(db_path=None, zones_path=None, ingest_token=None, tz=None,
         except OSError:
             raise HTTPException(404, "No live preview for this camera")
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    # One-time tickets for /api/admin/stream: ticket -> (camera id, expiry). Kept in memory only.
+    tickets = {}
+
+    @app.post("/api/admin/stream-ticket/{camera_id}")
+    async def admin_stream_ticket(camera_id: str, x_admin_password: Optional[str] = Header(None)):
+        """Swaps the admin password for a short-lived, single-use ticket to open the live stream."""
+        require_admin(x_admin_password)
+        if camera_id not in state.camera_zone:
+            raise HTTPException(404, "Unknown camera")
+        now = time.monotonic()
+        for t, (_, exp) in list(tickets.items()):
+            if exp < now:
+                del tickets[t]
+        ticket = secrets.token_urlsafe(24)
+        tickets[ticket] = (camera_id, now + STREAM_TICKET_S)
+        return {"ticket": ticket}
+
+    @app.get("/api/admin/stream/{camera_id}")
+    async def admin_stream(camera_id: str, ticket: str = ""):
+        """Every new preview frame as it is written (MJPEG), for smooth video in an <img>.
+
+        Frames go straight from RAM to the viewer. Nothing is saved. The stream stays open until
+        the viewer leaves; if the pipeline restarts, frames resume on their own.
+        """
+        entry = tickets.pop(ticket, None) if ticket else None
+        if not entry or entry[0] != camera_id or entry[1] < time.monotonic():
+            raise HTTPException(401, "Ticket missing or expired")
+        path = preview_dir / f"{camera_id}.jpg"
+
+        async def frames():
+            last = None
+            while True:  # ends when the viewer disconnects (Starlette cancels the generator)
+                try:
+                    st = path.stat()
+                    key = (st.st_ino, st.st_mtime_ns)
+                    if key != last and time.time() - st.st_mtime <= PREVIEW_FRESH_S:
+                        data = path.read_bytes()
+                        last = key
+                        yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                               + str(len(data)).encode() + b"\r\n\r\n" + data + b"\r\n")
+                        continue
+                except OSError:
+                    pass
+                await asyncio.sleep(STREAM_POLL_S)
+
+        return StreamingResponse(
+            frames(), media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     @app.websocket("/ws/live")
     async def live(ws: WebSocket):

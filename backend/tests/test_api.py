@@ -178,3 +178,13 @@ def test_clock_step_moves_this_runs_samples_only(tmp_path, monkeypatch):
     rows = conn.execute("SELECT ts FROM samples ORDER BY rowid").fetchall()
     assert rows == [(500,), (1000 + 86400,), (1001 + 86400,)]
     assert zone["stale"] is False
+
+
+def test_admin_stream_needs_a_one_time_ticket(admin_client):
+    assert admin_client.post("/api/admin/stream-ticket/cam-1").status_code == 401
+    assert admin_client.post("/api/admin/stream-ticket/cam-9", headers=ADMIN).status_code == 404
+    assert admin_client.get("/api/admin/stream/cam-1").status_code == 401
+    assert admin_client.get("/api/admin/stream/cam-1?ticket=made-up").status_code == 401
+    # A ticket only opens the camera it was issued for.
+    ticket = admin_client.post("/api/admin/stream-ticket/cam-1", headers=ADMIN).json()["ticket"]
+    assert admin_client.get(f"/api/admin/stream/cam-2?ticket={ticket}").status_code == 401
