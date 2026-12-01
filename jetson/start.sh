@@ -68,6 +68,7 @@ if [ ! -f "$MARKER" ] || [ -n "$(find src public package.json -newer "$MARKER" -
 fi
 
 backend/.venv/bin/uvicorn backend.app.main:create_app --factory --host 0.0.0.0 --port "$PORT" \
+  --timeout-graceful-shutdown 3 \
   > >(sed -u 's/^/[backend] /') 2>&1 &
 BACKEND=$!
 for _ in $(seq 30); do

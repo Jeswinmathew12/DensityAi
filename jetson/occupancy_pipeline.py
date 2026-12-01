@@ -258,9 +258,17 @@ def build_pipeline(args, preview_path=None):
     conv_in = make_nvvideoconvert("nvconv-in")
     caps_nvmm = make_caps("nvmm-caps", "video/x-raw(memory:NVMM),format=NV12")
     if args.uri:
-        # Linked to conv_in when its pad appears (on_pad_added), not here.
-        uri_source = make_uri_source(pipeline, args.uri, conv_in)
-        chain = [conv_in, caps_nvmm]
+        # Leaky queue right after the decoder: if inference falls behind the camera (a busy
+        # room), old frames are dropped here instead of piling up, so the video and the count
+        # stay live rather than drifting minutes behind.
+        decode_queue = make("queue", "decode-queue")
+        decode_queue.set_property("leaky", 2)
+        decode_queue.set_property("max-size-buffers", 1)
+        decode_queue.set_property("max-size-bytes", 0)
+        decode_queue.set_property("max-size-time", 0)
+        chain = [decode_queue, conv_in, caps_nvmm]
+        # Linked to decode_queue when its pad appears (on_pad_added), not here.
+        uri_source = make_uri_source(pipeline, args.uri, decode_queue)
     else:
         uri_source = None
         source = make("v4l2src", "usb-cam")
