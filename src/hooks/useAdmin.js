@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { fetchAdminCameras, fetchPreviewFrame } from '../services/api';
+import { fetchAdminCameras, fetchStreamUrl } from '../services/api';
 
 const KEY = 'densityai-admin';
 // Kept for this browser tab only, so closing the tab logs out.
@@ -43,35 +43,26 @@ export function useAdmin() {
   return { password, cameras, error, login, logout };
 }
 
-// Polls one camera's preview about twice a second. Returns an object URL for an <img>, or null.
-export function useCameraPreview(cameraId, password, enabled) {
+// One camera's live video (MJPEG, every frame the pipeline annotates). Returns the stream URL for
+// an <img> (or null) and an onError handler that reconnects after a second.
+export function useCameraStream(cameraId, password, enabled) {
   const [src, setSrc] = useState(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!enabled) { setSrc(null); return undefined; }
     let cancelled = false;
     let timer;
-    let url = null;
-    const tick = async () => {
-      try {
-        const blob = await fetchPreviewFrame(cameraId, password);
-        if (cancelled) return;
-        const next = URL.createObjectURL(blob);
-        setSrc(next);
-        if (url) URL.revokeObjectURL(url);
-        url = next;
-      } catch {
-        if (!cancelled) setSrc(null);
-      }
-      if (!cancelled) timer = setTimeout(tick, 500);
-    };
-    tick();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [cameraId, password, enabled]);
+    fetchStreamUrl(cameraId, password).then(
+      (url) => { if (!cancelled) setSrc(url); },
+      () => { if (!cancelled) timer = setTimeout(() => setAttempt((a) => a + 1), 2000); },
+    );
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [cameraId, password, enabled, attempt]);
 
-  return src;
+  const onError = () => {
+    setSrc(null);
+    setTimeout(() => setAttempt((a) => a + 1), 1000);
+  };
+  return { src, onError };
 }

@@ -179,3 +179,13 @@ def test_admin_ignores_stale_previews_and_unknown_cameras(admin_client, preview_
     assert admin_client.get("/api/admin/preview/cam-1", headers=ADMIN).status_code == 404
     assert admin_client.get("/api/admin/preview/..%2Fsecret", headers=ADMIN).status_code == 404
     assert admin_client.get("/api/admin/preview/cam-9", headers=ADMIN).status_code == 404
+
+
+def test_admin_stream_needs_a_one_time_ticket(admin_client):
+    assert admin_client.post("/api/admin/stream-ticket/cam-1").status_code == 401
+    assert admin_client.post("/api/admin/stream-ticket/cam-9", headers=ADMIN).status_code == 404
+    assert admin_client.get("/api/admin/stream/cam-1").status_code == 401
+    assert admin_client.get("/api/admin/stream/cam-1?ticket=made-up").status_code == 401
+    # A ticket only opens the camera it was issued for.
+    ticket = admin_client.post("/api/admin/stream-ticket/cam-1", headers=ADMIN).json()["ticket"]
+    assert admin_client.get(f"/api/admin/stream/cam-2?ticket={ticket}").status_code == 401

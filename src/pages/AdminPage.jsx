@@ -1,14 +1,20 @@
-import React, { useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { CameraOff } from 'lucide-react';
-import { useAdmin, useCameraPreview } from '../hooks/useAdmin';
+import { useAdmin, useCameraStream } from '../hooks/useAdmin';
 
 function CameraPreview({ camera, zoneName, password }) {
-  const src = useCameraPreview(camera.id, password, camera.preview);
+  const { src, onError } = useCameraStream(camera.id, password, camera.preview);
+  // Close the stream when the <img> goes away; a removed <img> can keep downloading otherwise.
+  const shown = useRef(null);
+  const img = useCallback((el) => {
+    if (el) shown.current = el;
+    else if (shown.current) { shown.current.src = ''; shown.current = null; }
+  }, []);
   return (
     <div className="card">
       <h2>{camera.id} <span className="kpi-sub">· {zoneName}</span></h2>
       {src ? (
-        <img className="preview" src={src} alt={`Live view from ${camera.id} with detected people boxed`} />
+        <img ref={img} className="preview" src={src} onError={onError} alt={`Live view from ${camera.id} with detected people boxed`} />
       ) : (
         <div className="preview preview-empty">
           <CameraOff size={28} aria-hidden />
@@ -58,7 +64,7 @@ export default function AdminPage({ zones }) {
         <div className="stack">
           {error && <p className="form-error" role="alert">{error}</p>}
           <p className="kpi-sub">
-            Live view, about 2 frames a second. Boxes are people PeopleNet found; the outline is the
+            Live video, every frame PeopleNet processes. Boxes are people PeopleNet found; the outline is the
             counting zone. Frames are never saved.
           </p>
           {cameras === null ? (
